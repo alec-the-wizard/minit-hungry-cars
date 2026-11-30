@@ -1,71 +1,502 @@
--- YOUR GAME. The only file you have to edit: replace the parts marked
--- PLACEHOLDER with your own. Everything in minit_platform/ is what makes a
--- Defold game work inside the Minit app; leave it alone.
---
--- What every Minit game does:
---   * minit.loading_done()   -- last line of init, once the scene is built
---   * minit.report_result()  -- exactly once, when the game clearly ends
---   * audio.set_active(true) -- on the first tap, so sound starts after the
---                               browser lets the page play audio
---   * layout.refresh()       -- no design resolution; rebuild from the viewport
-
+-- Hungry Cars for Minit Games: one minute to eat weaker cars and dodge stronger
+-- ones. The rules live here; main/cars.lua picks the run's loadout,
+-- main/traffic.lua drives everything on the road and main/cars/* are the
+-- generated car prototypes.
 local minit  = require("minit.minit")
 local layout = require("minit_platform.layout")
 local audio  = require("minit_platform.audio")
 
-local ROUND_SECONDS = 10                      -- PLACEHOLDER
-local FONT_SIZE = 48                          -- the size assets/fonts/game.font is baked at
+local rng = require("main.rng")
+local cars = require("main.cars")
+local traffic = require("main.traffic")
+local camera_state = require("main.camera_state")
+
+local FONT_SIZE = 48              -- assets/fonts/game.font is baked at this size
+local BASE_POWER = 100
+local PLAYER_Z = 40
+local PLAYER_SCALE = 10
+local PLAYER_SPEED = 82           -- world units per second at full steer
+local PLAYER_HALF_W = 0.45        -- share of the model width used for contact
+local PLAYER_HALF_L = 0.42
+local ROAD_EDGE = 48              -- how far the car's outer edge may reach
+local MAX_TILT = math.rad(12)
+local TILT_RESPONSE = 10
+local CAMERA_FOLLOW = 0.5
+local SHADOW_Y = 0.85
+local SHADOW_W = 1.3
+local SHADOW_L = 1.15
+local SHADOW_ROTATION = vmath.quat_rotation_x(-math.pi / 2)
+
+local START_SPEED = 0.8           -- 80% at the first second, 100% at the last
+local ROAD_SPEED = 155
+local ROAD_WRAP = 280
+local ROAD_LOOP = 840
+local WATER_SPEED = 2.5
+local ROAD_IDS = { "/floor1", "/floor2", "/floor3", "/floor4", "/floor5", "/floor6" }
+local ROAD_START = { -560, -420, -280, -140, 0, 140 }
+
+local HUD_SCALE = 0.55
+local HUD_TOP = 0.5
+local HUD_SIDE = 0.45
+local HUD_Z = 0.6
+local DIALOG_Z = 0.7
+local LOW_TIME = 10
+local HUD_COLOR = vmath.vector4(1.0, 0.97, 0.9, 1.0)
+local HUD_LOW_COLOR = vmath.vector4(1.0, 0.35, 0.3, 1.0)
+
+local EAT_POWER_GAIN = 0.1
+local HIT_POWER_LOSS = 0.12
+local SUPER_HIT_LOSS = 0.22
+local BOSS_POINTS = 5
+local INVULNERABLE = 0.9
+
+local STEER_FULL_WIDTH = 0.18     -- share of the screen width for full lock
+local STEER_DEADZONE = 0.02
+local MAX_DT = 0.1
+local REPORT_DELAY = 1100
+
+local function number_config(raw, fallback, low, high)
+    local value = tonumber(raw)
+    if not value then
+        return fallback
+    end
+    return math.max(low, math.min(high, value))
+end
 
 local function read_config()
-    -- Declare each key in meta.json "config", then read it here, e.g.:
-    -- local speed = tonumber(minit.get_config_value("speed", "")) or 1
-    return {}
+    return {
+        round_seconds = number_config(minit.get_config_value("round_seconds", ""), 60, 30, 120),
+        seed = math.floor(number_config(minit.get_config_value("seed", ""), 0, 0, 999999)),
+    }
 end
 
--- Center the label and size it from the viewport.
-local function relayout()
-    go.set_position(vmath.vector3(layout.width * 0.5, layout.height * 0.5, 0), "game")
-    go.set_scale(layout.unit * 0.8 / FONT_SIZE, "game")
+--- The player's best score, stored as "v1:<score>" in the single user-data
+--- slot. Anything else means there is no record yet.
+local function read_best()
+    local raw = minit.get_user_data()
+    if not raw then
+        return nil
+    end
+    local value = raw:match("^v1:(%d+)$")
+    return value and tonumber(value) or nil
 end
 
-local function finish(self, score, flavor_text)
-    if self.finished then return end          -- report_result exactly once
+local function run_seed(configured)
+    if configured and configured > 0 then
+        return configured
+    end
+    return math.random(1, 999999)
+end
+
+local function format_clock(seconds)
+    return ("%d:%02d"):format(math.floor(seconds / 60), seconds % 60)
+end
+
+local function place_ui(self)
+    local unit = layout.unit
+    if unit <= 0 then
+        return
+    end
+    local scale = HUD_SCALE * unit / FONT_SIZE
+    go.set_position(vmath.vector3(HUD_SIDE * unit, layout.height - HUD_TOP * unit, HUD_Z),
+        "/hud_score")
+    go.set_scale(scale, "/hud_score")
+    go.set_position(vmath.vector3(layout.width - HUD_SIDE * unit, layout.height - HUD_TOP * unit, HUD_Z),
+        "/hud_time")
+    go.set_scale(scale, "/hud_time")
+    go.set_position(vmath.vector3(layout.width * 0.5, layout.height * 0.5, DIALOG_Z), "/dialog")
+    -- Scale X and Y only. A uniform scale would push the dialog's local Z
+    -- differences outside the 2D projection's -1..1 depth range.
+    go.set_scale(vmath.vector3(unit, unit, 1.0), "/dialog")
+    go.set("/dialog#overlay", "size",
+        vmath.vector3(layout.width / unit, layout.height / unit, 0.0))
+end
+
+local function apply_ui_tints()
+    go.set("/dialog#overlay", "tint", vmath.vector4(0.0, 0.0, 0.0, 0.55))
+    go.set("/dialog#panel", "tint", vmath.vector4(0.03, 0.07, 0.13, 0.95))
+    go.set("/dialog#ok_bar", "tint", vmath.vector4(0.15, 0.62, 0.3, 1.0))
+end
+
+local function set_hud_visible(visible)
+    local message = visible and "enable" or "disable"
+    msg.post("/hud_score", message)
+    msg.post("/hud_time", message)
+end
+
+local function refresh_hud(self)
+    local whole = math.max(0, math.ceil(self.time_left))
+    local clock = format_clock(whole)
+    if clock ~= self.time_text then
+        self.time_text = clock
+        go.set("/hud_time#label", "text", clock)
+    end
+
+    local score = ("SCORE %d"):format(self.score)
+    if score ~= self.score_text then
+        self.score_text = score
+        go.set("/hud_score#label", "text", score)
+    end
+
+    local low = self.time_left <= LOW_TIME
+    if low ~= self.low_time then
+        self.low_time = low
+        go.set("/hud_time#label", "color", low and HUD_LOW_COLOR or HUD_COLOR)
+    end
+end
+
+local function pump_music(self)
+    if not self.music_pending then
+        return
+    end
+    self.music_started = audio.music_start()
+    self.music_pending = not self.music_started
+end
+
+local function scroll_road(self, speed_mul, dt)
+    local delta = ROAD_SPEED * speed_mul * dt
+    for i = 1, #self.road_z do
+        local z = self.road_z[i] + delta
+        if z > ROAD_WRAP then
+            z = z - ROAD_LOOP
+        end
+        self.road_z[i] = z
+        go.set_position(vmath.vector3(0, 0, z), ROAD_IDS[i])
+    end
+    local water_speed = WATER_SPEED * speed_mul
+    go.set("/water1#model", "movement_speed.x", water_speed)
+    go.set("/water2#model", "movement_speed.x", water_speed)
+end
+
+local function update_player(self, dt)
+    self.player.invulnerable = math.max(0, self.player.invulnerable - dt)
+    self.player.x = self.player.x + self.steer * PLAYER_SPEED * dt
+    self.player.x = math.max(-self.player.x_limit, math.min(self.player.x_limit, self.player.x))
+    go.set_position(vmath.vector3(self.player.x, 0, PLAYER_Z), self.player_id)
+    go.set_position(vmath.vector3(self.player.x, SHADOW_Y, PLAYER_Z), self.player_shadow_id)
+
+    local target = -self.steer * MAX_TILT
+    self.player_yaw = self.player_yaw + (target - self.player_yaw) * math.min(1, dt * TILT_RESPONSE)
+    go.set_rotation(vmath.quat_rotation_y(self.player_yaw), self.player_id)
+
+    camera_state.x = self.player.x * CAMERA_FOLLOW
+end
+
+local function bump_player(self)
+    go.set_scale(PLAYER_SCALE, self.player_id)
+    go.animate(self.player_id, "scale", go.PLAYBACK_ONCE_PINGPONG,
+        vmath.vector3(PLAYER_SCALE + 1, PLAYER_SCALE + 1, PLAYER_SCALE + 1),
+        go.EASING_INOUTSINE, 0.18)
+end
+
+local function flash_player(self)
+    local model = msg.url(nil, self.player_id, "model")
+    go.set(model, "tint", self.loadout.player_color)
+    go.animate(model, "tint", go.PLAYBACK_ONCE_PINGPONG,
+        vmath.vector4(2.0, 2.0, 2.0, 1.0), go.EASING_LINEAR, 0.35)
+end
+
+local function handle_events(self, events)
+    for i = 1, #events do
+        local event = events[i]
+        if event.type == "eat" then
+            local points = event.boss and BOSS_POINTS or 1
+            local gain = math.max(1, math.ceil(event.power * EAT_POWER_GAIN))
+            self.score = self.score + points
+            self.player.power = self.player.power + gain
+            audio.play("tap", { gain = 0.9, speed = 0.9 + math.random() * 0.25 })
+            bump_player(self)
+            print(("[hungry] ate a car: +%d, power %d, score %d"):format(
+                points, self.player.power, self.score))
+        elseif event.type == "hit" then
+            local loss
+            if event.super then
+                loss = math.max(8, math.ceil(self.player.power * SUPER_HIT_LOSS))
+            else
+                loss = math.max(1, math.ceil(event.power * HIT_POWER_LOSS))
+            end
+            self.player.power = math.max(BASE_POWER, self.player.power - loss)
+            self.player.invulnerable = INVULNERABLE
+            audio.play("bounce", { gain = 1.0, speed = 0.9 + math.random() * 0.15 })
+            flash_player(self)
+            print(("[hungry] hit: -%d power, now %d"):format(loss, self.player.power))
+        end
+    end
+end
+
+local function finish(self)
+    if self.finished then
+        return
+    end
     self.finished = true
-    -- `delay` (ms) holds the host's result screen back so the ending is seen.
-    -- To keep a best score between runs, also pass user_data = "..." here and
-    -- read it back with minit.get_user_data() in init.
-    minit.report_result(score, { flavor_text = flavor_text, delay = 800 })
+    self.phase = "ending"
+    self.steer = 0
+    self.touch_id = nil
+    traffic.stop(self.traffic)
+    self.music_pending = false
+    audio.music_stop(0.8)
+    audio.play("finish", { gain = 1.0 })
+
+    local previous_best = self.best
+    if previous_best == nil or self.score > previous_best then
+        self.best = self.score
+    end
+    local label = cars.LEVEL_LABEL[self.loadout.level]
+    local flavor
+    if previous_best ~= nil and self.score > previous_best then
+        flavor = ("New best: %d cars on the %s."):format(self.score, label)
+    elseif self.score == 0 then
+        flavor = "Zero cars eaten. The road wins."
+    else
+        flavor = ("%d cars eaten on the %s."):format(self.score, label)
+    end
+
+    print(("[hungry] time up: score %d, power %d, best %d, level %s, seed %d"):format(
+        self.score, self.player.power, self.best or 0, self.loadout.level, self.run_seed))
+    minit.report_result(self.score, {
+        flavor_text = flavor,
+        delay = REPORT_DELAY,
+        user_data = ("v1:%d"):format(self.best or 0),
+    })
+end
+
+local function start_round(self)
+    if self.phase ~= "dialog" then
+        return
+    end
+    self.phase = "playing"
+    self.time_left = self.config.round_seconds
+    self.score = 0
+    self.score_text = nil
+    self.time_text = nil
+    self.low_time = false
+    self.player.power = BASE_POWER
+    self.player.x = 0
+    self.player.invulnerable = 0
+    self.player_yaw = 0
+    self.steer = 0
+    self.touch_id = nil
+
+    go.set_position(vmath.vector3(0, 0, PLAYER_Z), self.player_id)
+    go.set_position(vmath.vector3(0, SHADOW_Y, PLAYER_Z), self.player_shadow_id)
+    go.set_rotation(vmath.quat_rotation_y(0), self.player_id)
+    camera_state.x = 0
+
+    traffic.start(self.traffic)
+    msg.post("/dialog", "disable")
+    set_hud_visible(true)
+    refresh_hud(self)
+    self.music_pending = true
+    print(("[hungry] go: seed %d, level %s, %.0f s"):format(
+        self.run_seed, self.loadout.level, self.config.round_seconds))
+end
+
+local function preload_factory(url)
+    local dummy = factory.create(url, vmath.vector3(0, -500, 0), nil, nil, 1)
+    if dummy then
+        go.delete(dummy)
+    end
+end
+
+--- Every car model has its own dynamic factory, so the seed can pick any five
+--- (player plus four enemies) without touching prototypes at runtime. Creating
+--- one dummy from each selected factory during init forces the load while the
+--- host is still showing its loading screen, so the first car of the round
+--- never hitches. The other factories stay unloaded.
+local function setup_factories(self)
+    local urls = {}
+    for i = 1, #self.loadout.enemy_models do
+        local url = msg.url("#car_factory_" .. self.loadout.enemy_models[i])
+        preload_factory(url)
+        urls[i] = url
+    end
+    self.player_factory = msg.url("#car_factory_" .. self.loadout.player_model)
+    preload_factory(self.player_factory)
+    return urls
+end
+
+local function create_player(self)
+    local spec = cars.spec(self.loadout.player_model)
+    self.player = {
+        x = 0,
+        z = PLAYER_Z,
+        power = BASE_POWER,
+        half_w = spec.w * PLAYER_HALF_W,
+        half_l = spec.l * PLAYER_HALF_L,
+        invulnerable = 0,
+    }
+    self.player.x_limit = ROAD_EDGE - self.player.half_w
+    self.player_id = factory.create(self.player_factory,
+        vmath.vector3(0, 0, PLAYER_Z), nil, nil,
+        vmath.vector3(PLAYER_SCALE, PLAYER_SCALE, PLAYER_SCALE))
+    go.set(msg.url(nil, self.player_id, "model"), "tint", self.loadout.player_color)
+
+    self.player_shadow_id = factory.create(msg.url("#shadow_factory"),
+        vmath.vector3(0, SHADOW_Y, PLAYER_Z), SHADOW_ROTATION, nil,
+        vmath.vector3(spec.w * SHADOW_W, spec.l * SHADOW_L, 1.0))
+    go.set(msg.url(nil, self.player_shadow_id, "model"), "tint", cars.PLAYER_SHADOW)
+    self.player_yaw = 0
+end
+
+local function handle_touch(self, touch)
+    local id = touch.id or 0
+
+    if touch.pressed then
+        audio.set_active(true)
+        if self.phase == "dialog" then
+            start_round(self)
+            -- The OK tap can keep steering: its touch becomes the steering
+            -- origin, so a player who taps and drags in one motion keeps control.
+            self.touch_id = id
+            self.steer_origin = layout.to_world(touch.x, touch.y)
+            return
+        end
+        if self.phase == "playing" and self.touch_id == nil then
+            self.touch_id = id
+            self.steer_origin = layout.to_world(touch.x, touch.y)
+            self.steer = 0
+        end
+        return
+    end
+
+    if touch.released then
+        if self.touch_id == id then
+            self.touch_id = nil
+            self.steer = 0
+        end
+        return
+    end
+
+    if self.touch_id == id then
+        local x = layout.to_world(touch.x, touch.y)
+        local dx = x - self.steer_origin
+        local deadzone = layout.width * STEER_DEADZONE
+        local travel = layout.width * (STEER_FULL_WIDTH - STEER_DEADZONE)
+        if math.abs(dx) <= deadzone then
+            self.steer = 0
+        else
+            local amount = (math.abs(dx) - deadzone) / travel
+            self.steer = math.min(1, amount) * (dx > 0 and 1 or -1)
+        end
+    end
 end
 
 function init(self)
     msg.post(".", "acquire_input_focus")
-    self.config = read_config()
     audio.init()
+    math.randomseed(os.time())
     layout.refresh()
-    relayout()
-    -- PLACEHOLDER: a 10 s tap round -- replace with your scene
-    self.taps, self.time_left = 0, ROUND_SECONDS
-    minit.loading_done()                      -- last line: the game is ready
+
+    self.config = read_config()
+    self.run_seed = run_seed(self.config.seed)
+    self.rng = rng.new(self.run_seed)
+    self.loadout = cars.loadout(self.rng)
+
+    self.phase = "dialog"
+    self.paused = not minit.is_viewable()
+    self.unsubscribe = minit.on_viewable_change(function(viewable)
+        self.paused = not viewable
+        print(("[hungry] viewable %s"):format(tostring(viewable)))
+    end)
+    self.finished = false
+    self.music_pending = false
+    self.music_started = false
+    self.score = 0
+    self.score_text = nil
+    self.time_left = self.config.round_seconds
+    self.time_text = nil
+    self.low_time = false
+    self.best = read_best()
+    self.steer = 0
+    self.steer_origin = 0
+    self.touch_id = nil
+    camera_state.x = 0
+
+    self.road_z = {}
+    for i = 1, #ROAD_START do
+        self.road_z[i] = ROAD_START[i]
+    end
+
+    local factories = setup_factories(self)
+    create_player(self)
+    self.traffic = traffic.new({
+        rng = rng.new(self.run_seed + 7919),
+        level = self.loadout.level,
+        enemy_models = self.loadout.enemy_models,
+        enemy_colors = self.loadout.enemy_colors,
+        factories = factories,
+        ufo_factory = msg.url("#ufo_factory"),
+        kamikaze_factory = msg.url("#kamikaze_factory"),
+        target_factory = msg.url("#target_factory"),
+        shadow_factory = msg.url("#shadow_factory"),
+    })
+
+    place_ui(self)
+    apply_ui_tints()
+    refresh_hud(self)
+    set_hud_visible(false)
+    msg.post("/dialog", "enable")
+
+    print(("[hungry] seed %d, level %s, player %d, enemies %s"):format(
+        self.run_seed, self.loadout.level, self.loadout.player_model,
+        table.concat(self.loadout.enemy_models, ",")))
+    minit.loading_done()
 end
 
 function update(self, dt)
-    if layout.refresh() then relayout() end
-    if self.finished then return end
-    -- PLACEHOLDER: the round ends on time -- every game needs a clear end
+    if layout.refresh() then
+        place_ui(self)
+    end
+    if self.paused then
+        return
+    end
+    dt = math.min(dt, MAX_DT)
+    pump_music(self)
+
+    if self.phase == "dialog" then
+        scroll_road(self, START_SPEED, dt)
+        return
+    end
+
+    if self.finished then
+        scroll_road(self, 1.0, dt)
+        update_player(self, dt)
+        traffic.update(self.traffic, dt, self.player)
+        return
+    end
+
     self.time_left = math.max(0, self.time_left - dt)
-    label.set_text("#label", ("%d taps   %d s"):format(self.taps, math.ceil(self.time_left)))
-    if self.time_left == 0 then
-        label.set_text("#label", ("Time's up!\n%d taps"):format(self.taps))
-        finish(self, self.taps, self.taps .. " taps in " .. ROUND_SECONDS .. " seconds")
+    local progress = 1 - self.time_left / self.config.round_seconds
+    local speed_mul = START_SPEED + (1 - START_SPEED) * progress
+    traffic.set_speed(self.traffic, speed_mul)
+    scroll_road(self, speed_mul, dt)
+    update_player(self, dt)
+
+    local events = traffic.update(self.traffic, dt, self.player)
+    handle_events(self, events)
+    refresh_hud(self)
+
+    if self.time_left <= 0 then
+        finish(self)
     end
 end
 
 function on_input(self, action_id, action)
-    if action_id ~= hash("touch") or not action.pressed then return end
-    audio.set_active(true)                    -- first tap unlocks sound
-    if self.finished then return end
-    -- Where the tap landed, in the same pixels layout.width/height use:
-    -- local x, y = layout.to_world(action.x, action.y)
-    -- PLACEHOLDER: count taps -- replace with your game
-    self.taps = self.taps + 1
+    if action_id ~= hash("touch") then
+        return
+    end
+    if action.touch then
+        for i = 1, #action.touch do
+            handle_touch(self, action.touch[i])
+        end
+    else
+        handle_touch(self, action)
+    end
+end
+
+function final(self)
+    if self.unsubscribe then
+        self.unsubscribe()
+        self.unsubscribe = nil
+    end
 end

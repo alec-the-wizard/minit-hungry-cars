@@ -1,0 +1,15 @@
+embedded_components {
+  id: "model"
+  type: "model"
+  data: "mesh: \"/assets/cars/1.glb\"\n"
+  "name: \"{{NAME}}\"\n"
+  "materials {\n"
+  "  name: \"NoTint\"\n"
+  "  material: \"/main/materials/vertexcolor_notint.material\"\n"
+  "}\n"
+  "materials {\n"
+  "  name: \"Tint\"\n"
+  "  material: \"/main/materials/vertexcolor.material\"\n"
+  "}\n"
+  ""
+}

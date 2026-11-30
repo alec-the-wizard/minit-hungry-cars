@@ -1,0 +1,29 @@
+name: "water"
+tags: "model"
+vertex_program: "/main/materials/water.vp"
+fragment_program: "/main/materials/water.fp"
+vertex_constants {
+  name: "view_proj"
+  type: CONSTANT_TYPE_VIEWPROJ
+}
+vertex_constants {
+  name: "world"
+  type: CONSTANT_TYPE_WORLD
+}
+fragment_constants {
+  name: "time"
+  type: CONSTANT_TYPE_TIME
+}
+fragment_constants {
+  name: "movement_direction"
+  type: CONSTANT_TYPE_USER
+  value {
+    y: 1.0
+  }
+}
+fragment_constants {
+  name: "movement_speed"
+  type: CONSTANT_TYPE_USER
+  value {
+  }
+}

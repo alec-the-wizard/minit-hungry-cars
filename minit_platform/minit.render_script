@@ -1,16 +1,26 @@
--- One orthographic projection spanning the live backbuffer: 0..window_width by
--- 0..window_height. A world unit is a backbuffer pixel, so there is no design
--- resolution for content to be letterboxed or stretched against.
+-- Two passes, because this game is 3D with a 2D overlay.
 --
--- WHY, because it is the opposite of what the Defold guide suggests: the Minit
--- app gives a game a slot of roughly 2:3 -- much wider relative to its height
--- than a phone screen -- because the game sits between the app's header and its
--- toolbar. Anything laid out against a fixed design width paints a fraction of
--- that slot and leaves a band down one side, and you cannot see it in a desktop
--- browser at a phone viewport. modules/layout.lua rebuilds every number in the
--- game from window.get_size() instead.
+-- 1. The road, cars and water are drawn with a perspective camera computed
+--    here. There is no camera component: a component would own the view and
+--    projection, and the 2D pass would then be projected through it too. The
+--    game slides the camera sideways through main/camera_state.lua.
+-- 2. Labels and the dialog are drawn in backbuffer pixels with the same
+--    orthographic projection the 2D Minit template uses, so text keeps a
+--    stable size instead of shrinking with the camera.
+--
+-- Shadows are a separate predicate: they are blended after the opaque models
+-- and do not write depth, so overlapping rectangles (a train) stay clean.
+
+local camera_state = require("main.camera_state")
 
 local IDENTITY = vmath.matrix4()
+
+local CAMERA_Y = 150
+local CAMERA_Z = 143
+local CAMERA_LOOK_Z = 17
+local CAMERA_FOV = math.rad(55)
+local CAMERA_NEAR = 0.1
+local CAMERA_FAR = 1000
 
 local function resize(self)
     local w = render.get_window_width()
@@ -20,18 +30,21 @@ local function resize(self)
     end
     self.width, self.height = w, h
     if w > 0 and h > 0 then
-        self.projection = vmath.matrix4_orthographic(0, w, 0, h, -1, 1)
+        self.projection2d = vmath.matrix4_orthographic(0, w, 0, h, -1, 1)
+        self.projection3d = vmath.matrix4_perspective(CAMERA_FOV, w / h, CAMERA_NEAR, CAMERA_FAR)
     end
     return w > 0 and h > 0
 end
 
 function init(self)
+    self.model = render.predicate({ "model" })
+    self.shadow = render.predicate({ "shadow" })
     self.tile = render.predicate({ "tile" })     -- sprites AND labels
     self.particle = render.predicate({ "particle" })
     self.gui = render.predicate({ "gui" })
     self.width, self.height = -1, -1
     self.clear = {
-        [graphics.BUFFER_TYPE_COLOR0_BIT] = vmath.vector4(0.35, 0.62, 0.85, 1),
+        [graphics.BUFFER_TYPE_COLOR0_BIT] = vmath.vector4(0.6406, 0.9453, 0.9336, 1),
         [graphics.BUFFER_TYPE_DEPTH_BIT] = 1,
         [graphics.BUFFER_TYPE_STENCIL_BIT] = 0,
     }
@@ -39,18 +52,37 @@ function init(self)
 end
 
 function update(self)
-    if not resize(self) then return end
+    if not resize(self) then
+        return
+    end
 
     render.set_depth_mask(true)
     render.set_stencil_mask(0xff)
     render.clear(self.clear)
-
     render.set_viewport(0, 0, self.width, self.height)
-    render.set_view(IDENTITY)
-    render.set_projection(self.projection)
 
+    -- 3D: opaque models, then transparent shadows.
+    local eye = vmath.vector3(camera_state.x, CAMERA_Y, CAMERA_Z)
+    local look = vmath.vector3(camera_state.x, 0, CAMERA_LOOK_Z)
+    render.set_view(vmath.matrix4_look_at(eye, look, vmath.vector3(0, 1, 0)))
+    render.set_projection(self.projection3d)
+
+    render.enable_state(graphics.STATE_DEPTH_TEST)
+    render.disable_state(graphics.STATE_BLEND)
+    render.disable_state(graphics.STATE_CULL_FACE)
+    render.draw(self.model)
+
+    render.enable_state(graphics.STATE_BLEND)
+    render.set_blend_func(graphics.BLEND_FACTOR_SRC_ALPHA, graphics.BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
     render.set_depth_mask(false)
+    render.draw(self.shadow)
+    render.disable_state(graphics.STATE_BLEND)
+
+    -- 2D: labels, the dialog panel and any particles, in screen pixels.
     render.disable_state(graphics.STATE_DEPTH_TEST)
+    render.set_depth_mask(false)
+    render.set_view(IDENTITY)
+    render.set_projection(self.projection2d)
     render.enable_state(graphics.STATE_BLEND)
     render.set_blend_func(graphics.BLEND_FACTOR_SRC_ALPHA, graphics.BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
 

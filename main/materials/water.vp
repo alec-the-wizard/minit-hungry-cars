@@ -1,0 +1,22 @@
+#version 140
+
+in vec4 position;
+in vec2 texcoord0;
+
+out vec2 var_texcoord0;
+out vec3 var_world_pos;
+
+uniform vertex_inputs
+{
+	mat4 view_proj;
+	mat4 world;          // Add this for world position
+};
+
+void main()
+{
+	vec4 world_pos = world * vec4(position.xyz, 1.0);
+
+	gl_Position = view_proj * world_pos;
+	var_texcoord0 = texcoord0;
+	var_world_pos = world_pos.xyz;
+}

@@ -1,59 +1,121 @@
 name: "main"
 scale_along_z: 0
-embedded_instances {
+instances {
   id: "game"
-  data: "components {\n"
-  "  id: \"script\"\n"
-  "  component: \"/main/game.script\"\n"
-  "}\n"
-  "embedded_components {\n"
-  "  id: \"label\"\n"
-  "  type: \"label\"\n"
-  "  data: \"size {\\n"
-  "  x: 600.0\\n"
-  "  y: 100.0\\n"
-  "  z: 0.0\\n"
-  "  w: 0.0\\n"
-  "}\\n"
-  "color {\\n"
-  "  x: 1.0\\n"
-  "  y: 1.0\\n"
-  "  z: 1.0\\n"
-  "  w: 1.0\\n"
-  "}\\n"
-  "pivot: PIVOT_CENTER\\n"
-  "line_break: false\\n"
-  "text: \\\"\\\"\\n"
-  "font: \\\"/assets/fonts/game.font\\\"\\n"
-  "material: \\\"/builtins/fonts/label-df.material\\\"\\n"
-  "\"\n"
-  "  position {\n"
-  "    x: 0.0\n"
-  "    y: 0.0\n"
-  "    z: 0.0\n"
-  "  }\n"
-  "  rotation {\n"
-  "    x: 0.0\n"
-  "    y: 0.0\n"
-  "    z: 0.0\n"
-  "    w: 1.0\n"
-  "  }\n"
-  "}\n"
-  ""
+  prototype: "/main/game.go"
+}
+instances {
+  id: "floor1"
+  prototype: "/main/road.go"
   position {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
+    z: -560.0
   }
   scale3 {
-    x: 1.0
-    y: 1.0
-    z: 1.0
+    x: 10.0
+    y: 10.0
+    z: 10.0
   }
+}
+instances {
+  id: "floor2"
+  prototype: "/main/road.go"
+  position {
+    z: -420.0
+  }
+  scale3 {
+    x: 10.0
+    y: 10.0
+    z: 10.0
+  }
+}
+instances {
+  id: "floor3"
+  prototype: "/main/road.go"
+  position {
+    z: -280.0
+  }
+  scale3 {
+    x: 10.0
+    y: 10.0
+    z: 10.0
+  }
+}
+instances {
+  id: "floor4"
+  prototype: "/main/road.go"
+  position {
+    z: -140.0
+  }
+  scale3 {
+    x: 10.0
+    y: 10.0
+    z: 10.0
+  }
+}
+instances {
+  id: "floor5"
+  prototype: "/main/road.go"
+  scale3 {
+    x: 10.0
+    y: 10.0
+    z: 10.0
+  }
+}
+instances {
+  id: "floor6"
+  prototype: "/main/road.go"
+  position {
+    z: 140.0
+  }
+  scale3 {
+    x: 10.0
+    y: 10.0
+    z: 10.0
+  }
+}
+instances {
+  id: "water1"
+  prototype: "/main/water.go"
+  position {
+    x: -210.0
+    y: -1.0
+    z: -270.0
+  }
+  rotation {
+    x: -0.70710677
+    w: 0.70710677
+  }
+  scale3 {
+    x: 240.0
+    y: 800.0
+  }
+}
+instances {
+  id: "water2"
+  prototype: "/main/water.go"
+  position {
+    x: 210.0
+    y: -1.0
+    z: -270.0
+  }
+  rotation {
+    x: -0.70710677
+    w: 0.70710677
+  }
+  scale3 {
+    x: 240.0
+    y: 800.0
+  }
+}
+instances {
+  id: "hud_score"
+  prototype: "/main/hud_score.go"
+}
+instances {
+  id: "hud_time"
+  prototype: "/main/hud_time.go"
+}
+instances {
+  id: "dialog"
+  prototype: "/main/dialog.go"
 }
