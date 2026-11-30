@@ -38,10 +38,26 @@ local HUD_SCALE = 0.55
 local HUD_TOP = 0.5
 local HUD_SIDE = 0.45
 local HUD_Z = 0.6
-local DIALOG_Z = 0.7
+local TUTORIAL_TOP = 1.3
+local TUTORIAL_Z = 0.6
+
+-- The first-play tutorial is a live guide: one short line, tied to what the
+-- player does or to a car that is actually on the road. Returning players skip
+-- it entirely, so it never becomes a briefing in front of the game.
+local TUTORIAL_DRAG = 1
+local TUTORIAL_EAT = 2
+local TUTORIAL_AVOID = 3
+local HINT_DRAG = "DRAG TO STEER"
+local HINT_EAT = "EAT GREEN CARS"
+local HINT_AVOID = "AVOID RED CARS"
+
 local LOW_TIME = 10
 local HUD_COLOR = vmath.vector4(1.0, 0.97, 0.9, 1.0)
 local HUD_LOW_COLOR = vmath.vector4(1.0, 0.35, 0.3, 1.0)
+local TUTORIAL_BAR = vmath.vector4(0.03, 0.07, 0.13, 0.92)
+local HINT_SHOWN = vmath.vector4(1.0, 1.0, 1.0, 1.0)
+local HINT_OUTLINE = vmath.vector4(0.0, 0.0, 0.0, 1.0)
+local HINT_HIDDEN = vmath.vector4(0.0, 0.0, 0.0, 0.0)
 
 local EAT_POWER_GAIN = 0.1
 local HIT_POWER_LOSS = 0.12
@@ -101,24 +117,84 @@ local function place_ui(self)
     go.set_position(vmath.vector3(layout.width - HUD_SIDE * unit, layout.height - HUD_TOP * unit, HUD_Z),
         "/hud_time")
     go.set_scale(scale, "/hud_time")
-    go.set_position(vmath.vector3(layout.width * 0.5, layout.height * 0.5, DIALOG_Z), "/dialog")
-    -- Scale X and Y only. A uniform scale would push the dialog's local Z
+    go.set_position(vmath.vector3(layout.width * 0.5, layout.height - TUTORIAL_TOP * unit,
+        TUTORIAL_Z), "/tutorial")
+    -- Scale X and Y only. A uniform scale would push the tutorial's local Z
     -- differences outside the 2D projection's -1..1 depth range.
-    go.set_scale(vmath.vector3(unit, unit, 1.0), "/dialog")
-    go.set("/dialog#overlay", "size",
-        vmath.vector3(layout.width / unit, layout.height / unit, 0.0))
-end
-
-local function apply_ui_tints()
-    go.set("/dialog#overlay", "tint", vmath.vector4(0.0, 0.0, 0.0, 0.55))
-    go.set("/dialog#panel", "tint", vmath.vector4(0.03, 0.07, 0.13, 0.95))
-    go.set("/dialog#ok_bar", "tint", vmath.vector4(0.15, 0.62, 0.3, 1.0))
+    go.set_scale(vmath.vector3(unit, unit, 1.0), "/tutorial")
 end
 
 local function set_hud_visible(visible)
     local message = visible and "enable" or "disable"
     msg.post("/hud_score", message)
     msg.post("/hud_time", message)
+end
+
+--- Show one short tutorial line, or hide the tutorial when `text` is nil.
+--- The line is visual only: input stays open, so the player can act on it.
+---@param self table
+---@param text string|nil
+local function set_hint(self, text)
+    local visible = text ~= nil
+    if text then
+        print(("[hungry] hint: %s"):format(text))
+    end
+    go.set("/tutorial#hint", "text", text or "")
+    go.set("/tutorial#hint", "color", visible and HINT_SHOWN or HINT_HIDDEN)
+    go.set("/tutorial#hint", "outline", visible and HINT_OUTLINE or HINT_HIDDEN)
+    go.set("/tutorial#bar", "tint", visible and TUTORIAL_BAR or HINT_HIDDEN)
+end
+
+--- The nearest regular car of the wanted colour that is still ahead of the
+--- player. Tutorial steps hang off real cars, never off a timer.
+---@param self table
+---@param weak boolean
+---@return table|nil
+local function tutorial_target(self, weak)
+    local best = nil
+    for i = 1, #self.traffic.cars do
+        local car = self.traffic.cars[i]
+        if car.kind == "car" and car.weak == weak and not car.resolved
+            and car.z > -240 and car.z < 40 then
+            if not best or car.z > best.z then
+                best = car
+            end
+        end
+    end
+    return best
+end
+
+--- One step at a time: steer, then eat, then avoid. A step ends when the
+--- player acts or the car it points at is eaten, hit or gone, so the tutorial
+--- always moves on and never repeats itself.
+---@param self table
+local function update_tutorial(self)
+    local step = self.tutorial_step
+    if step ~= TUTORIAL_EAT and step ~= TUTORIAL_AVOID then
+        return
+    end
+
+    local weak = step == TUTORIAL_EAT
+    local car = self.tutorial_car
+    if car and (car.resolved or car.weak ~= weak or car.z > 160) then
+        self.tutorial_car = nil
+        car = nil
+        step = weak and TUTORIAL_AVOID or 0
+        self.tutorial_step = step
+        set_hint(self, nil)
+        weak = step == TUTORIAL_EAT
+    end
+    if step == 0 then
+        return
+    end
+
+    if not car then
+        car = tutorial_target(self, weak)
+        if car then
+            self.tutorial_car = car
+            set_hint(self, weak and HINT_EAT or HINT_AVOID)
+        end
+    end
 end
 
 local function refresh_hud(self)
@@ -254,6 +330,9 @@ local function finish(self)
     self.touch_id = nil
     traffic.stop(self.traffic)
     self.music_pending = false
+    self.tutorial_step = 0
+    self.tutorial_car = nil
+    set_hint(self, nil)
     audio.music_stop(0.8)
     audio.play("finish", { gain = 1.0 })
 
@@ -281,9 +360,6 @@ local function finish(self)
 end
 
 local function start_round(self)
-    if self.phase ~= "dialog" then
-        return
-    end
     self.phase = "playing"
     self.time_left = self.config.round_seconds
     self.score = 0
@@ -303,10 +379,12 @@ local function start_round(self)
     camera_state.x = 0
 
     traffic.start(self.traffic)
-    msg.post("/dialog", "disable")
     set_hud_visible(true)
     refresh_hud(self)
     self.music_pending = true
+    if self.tutorial_step == TUTORIAL_DRAG then
+        set_hint(self, HINT_DRAG)
+    end
     print(("[hungry] go: seed %d, level %s, %.0f s"):format(
         self.run_seed, self.loadout.level, self.config.round_seconds))
 end
@@ -386,13 +464,9 @@ local function handle_touch(self, touch)
 
     if touch.pressed then
         audio.set_active(true)
-        if self.phase == "dialog" then
-            start_round(self)
-            -- The OK tap can keep steering: the same finger immediately
-            -- becomes the first steering target.
-            self.touch_id = id
-            self.target_x = touch_target(self, x)
-            return
+        if self.tutorial_step == TUTORIAL_DRAG then
+            self.tutorial_step = TUTORIAL_EAT
+            set_hint(self, nil)
         end
         if self.phase == "playing" and self.touch_id == nil then
             self.touch_id = id
@@ -425,7 +499,7 @@ function init(self)
     self.rng = rng.new(self.run_seed)
     self.loadout = cars.loadout(self.rng)
 
-    self.phase = "dialog"
+    self.phase = "playing"
     self.paused = not minit.is_viewable()
     self.unsubscribe = minit.on_viewable_change(function(viewable)
         self.paused = not viewable
@@ -442,6 +516,8 @@ function init(self)
     self.best = read_best()
     self.target_x = 0
     self.touch_id = nil
+    self.tutorial_car = nil
+    self.tutorial_step = minit.should_show_tutorial() and TUTORIAL_DRAG or 0
     camera_state.x = 0
 
     self.road_z = {}
@@ -467,10 +543,8 @@ function init(self)
     })
 
     place_ui(self)
-    apply_ui_tints()
-    refresh_hud(self)
-    set_hud_visible(false)
-    msg.post("/dialog", "enable")
+    set_hint(self, nil)
+    start_round(self)
 
     print(("[hungry] seed %d, level %s, player %d, enemies %s"):format(
         self.run_seed, self.loadout.level, self.loadout.player_model,
@@ -488,11 +562,6 @@ function update(self, dt)
     dt = math.min(dt, MAX_DT)
     pump_music(self)
 
-    if self.phase == "dialog" then
-        scroll_road(self, START_SPEED, dt)
-        return
-    end
-
     if self.finished then
         scroll_road(self, 1.0, dt)
         update_player(self, dt)
@@ -509,6 +578,7 @@ function update(self, dt)
 
     local events = traffic.update(self.traffic, dt, self.player, self.time_left)
     handle_events(self, events)
+    update_tutorial(self)
     refresh_hud(self)
 
     if self.time_left <= 0 then

@@ -10,18 +10,20 @@ seeded set of player/enemy car models and paints.
 
 ## How to play
 
-Tap **OK**, then drag anywhere on the screen left or right to steer. The car
-only moves sideways. Let go to coast. Score is the number of cars eaten in 60
-seconds.
+The round starts immediately: drag anywhere on the screen left or right to
+steer. The car only moves sideways. Let go to coast. Green cars are weaker and
+add their power to your score; red cars are stronger and cost you power. Score
+is the power you gained in 60 seconds. First-time players get three short
+in-game hints (steer, eat, avoid); returning players skip them.
 
 ## Project map
 
-- `main/game.script` - round flow, power, score, input and HUD/dialog.
+- `main/game.script` - round flow, power, score, input, HUD and tutorial.
 - `main/traffic.lua` - spawning, movement and collisions for every hazard.
 - `main/cars.lua` - the curated car catalogue and the seeded run loadout.
 - `main/cars/*.go` - one model prototype per car. `main/game.go` has one
   on-demand factory per model, so only the selected five load at runtime.
-- `main/main.collection` - 3D road/water scenery plus the HUD and dialog.
+- `main/main.collection` - 3D road/water scenery plus the HUD and tutorial.
 - `minit_platform/` - the Minit SDK glue. Its render script is adapted here for
   a perspective 3D pass followed by the usual 2D overlay; the audio and layout
   modules are unchanged.

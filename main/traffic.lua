@@ -117,8 +117,8 @@ function M.new(options)
     return state
 end
 
---- Open the road. The first regular car arrives shortly after the dialog is
---- dismissed; the special hazard has its own, slower, timer.
+--- Open the road. The first regular car arrives shortly after the round
+--- starts; the special hazard has its own, slower, timer.
 ---@param state traffic.State
 function M.start(state)
     state.spawning = true

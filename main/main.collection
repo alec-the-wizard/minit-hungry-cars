@@ -116,6 +116,6 @@ instances {
   prototype: "/main/hud_time.go"
 }
 instances {
-  id: "dialog"
-  prototype: "/main/dialog.go"
+  id: "tutorial"
+  prototype: "/main/tutorial.go"
 }
