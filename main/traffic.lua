@@ -6,10 +6,13 @@ local M = {}
 
 local rng = require("main.rng")
 local cars = require("main.cars")
+local camera_state = require("main.camera_state")
+local camera_view = require("main.camera_view")
+local power_labels = require("main.power_labels")
 
 local LANES = { -40, -20, 0, 20, 40 }
 local PLAYER_Z = 40
-local SPAWN_Z = -175
+local SPAWN_Z = -260
 local DESPAWN_Z = 180
 local CAR_SCALE = 10
 
@@ -36,14 +39,15 @@ local KAMIKAZE_FALL = 2.7
 local KAMIKAZE_START_Y = 80
 local KAMIKAZE_LAND_Y = 0.6
 local KAMIKAZE_HALF_W = 12
+local KAMIKAZE_MODEL_H = 29.6
 local UFO_HALF = 10
+local UFO_MODEL_H = 19.5
 
 local ENEMY_ROTATION = vmath.quat_rotation_y(math.pi)
-local UFO_TINT = vmath.vector4(0.62, 0.72, 1.0, 1.0)
 local TARGET_SCALE = 10
 
 ---@class traffic.Car
----@field id hash
+---@field id hash|nil
 ---@field kind "car"|"train"|"boss"|"ufo"|"kamikaze"
 ---@field x number
 ---@field y number
@@ -57,8 +61,10 @@ local TARGET_SCALE = 10
 ---@field x_limit number
 ---@field age number
 ---@field weak_after number|nil boss only
----@field weak_shadow boolean|nil
+---@field weak boolean|nil true while the car is weaker than the player
 ---@field shadow_id hash|nil
+---@field label_id hash|nil
+---@field label_height number
 ---@field resolved boolean
 ---@field plane_id hash|nil kamikaze only
 ---@field target_id hash|nil kamikaze only
@@ -69,12 +75,12 @@ local TARGET_SCALE = 10
 ---@field rng rng.Stream
 ---@field level string
 ---@field enemy_models integer[]
----@field enemy_colors vector4[]
 ---@field factories url[]
 ---@field ufo_factory url
 ---@field kamikaze_factory url
 ---@field target_factory url
 ---@field shadow_factory url
+---@field label_factory url
 ---@field train_slot integer
 ---@field cars traffic.Car[]
 ---@field spawning boolean
@@ -91,12 +97,12 @@ function M.new(options)
         rng = options.rng,
         level = options.level,
         enemy_models = options.enemy_models,
-        enemy_colors = options.enemy_colors,
         factories = options.factories,
         ufo_factory = options.ufo_factory,
         kamikaze_factory = options.kamikaze_factory,
         target_factory = options.target_factory,
         shadow_factory = options.shadow_factory,
+        label_factory = options.label_factory,
         cars = {},
         spawning = false,
         collisions = false,
@@ -167,15 +173,11 @@ function M.clear(state)
         if car.shadow_id then
             go.delete(car.shadow_id)
         end
+        if car.label_id then
+            go.delete(car.label_id)
+        end
     end
     state.cars = {}
-end
-
----@param stream rng.Stream
----@param colors vector4[]
----@return vector4
-local function pick_color(stream, colors)
-    return colors[rng.int(stream, #colors)]
 end
 
 ---@param state traffic.State
@@ -184,47 +186,81 @@ local function pick_slot(state)
     return rng.int(state.rng, #state.enemy_models)
 end
 
---- Changes the rectangle under a car. The comparison is live: eating one green
---- car can turn a red car on the screen green while it is still approaching.
+---@param car traffic.Car
+---@return string
+local function label_text(car)
+    if car.kind == "boss" then
+        return "???"
+    elseif car.kind == "train" or car.kind == "ufo" or car.kind == "kamikaze" then
+        return "∞"
+    end
+    return tostring(car.power)
+end
+
+--- Adds the floating label above a car. The label is a separate game object
+--- so it can face the camera and stand at a size that suits the car.
+---@param state traffic.State
+---@param car traffic.Car
+---@param car_height number world height of the model
+---@param scale number model scale used for this car
+local function create_label(state, car, car_height, scale)
+    local label_scale = power_labels.SCALE * (scale / CAR_SCALE)
+    local label_height = power_labels.offset(car_height, label_scale)
+    local position = vmath.vector3(car.x, car.y + label_height, car.z)
+    local id = factory.create(state.label_factory, position,
+        camera_view.billboard_rotation(position, camera_state.x), nil,
+        vmath.vector3(label_scale, label_scale, label_scale))
+    car.label_id = id
+    car.label_height = label_height
+    go.set(msg.url(nil, id, "label"), "text", label_text(car))
+    go.set(msg.url(nil, id, "label"), "color", cars.STRONG_LABEL)
+end
+
+--- The comparison is live: eating one green car can turn a red car on the
+--- screen green while it is still approaching. Body paint, shadow and label
+--- always change together.
 ---@param car traffic.Car
 ---@param player table
-local function refresh_shadow(car, player)
-    -- kamikazes have no shadow component of their own
-    if car.kind == "kamikaze" then
-        return
-    end
+local function refresh_markings(car, player)
     local weak = not car.super and car.power < player.power
-    if car.weak_shadow == weak then
+    if car.weak == weak then
         return
     end
-    car.weak_shadow = weak
-    go.set(msg.url(nil, car.shadow_id, "model"), "tint",
-        weak and cars.WEAK_SHADOW or cars.STRONG_SHADOW)
+    car.weak = weak
+    if car.shadow_id then
+        go.set(msg.url(nil, car.shadow_id, "model"), "tint",
+            weak and cars.WEAK_SHADOW or cars.STRONG_SHADOW)
+    end
+    if car.id then
+        go.set(msg.url(nil, car.id, "model"), "tint",
+            weak and cars.WEAK_CAR_TINT or cars.STRONG_CAR_TINT)
+    end
+    if car.plane_id then
+        go.set(msg.url(nil, car.plane_id, "model"), "tint",
+            weak and cars.WEAK_CAR_TINT or cars.STRONG_CAR_TINT)
+    end
+    if car.label_id then
+        go.set(msg.url(nil, car.label_id, "label"), "color",
+            weak and cars.WEAK_LABEL or cars.STRONG_LABEL)
+    end
 end
 
 ---@param state traffic.State
+---@param car traffic.Car
 ---@param slot integer
----@param x number
----@param z number
 ---@param scale number
----@param color vector4
----@param y number|nil
----@return hash
 ---@return car_specs.Spec
----@return hash
-local function create_car(state, slot, x, z, scale, color, y)
-    local id = factory.create(state.factories[slot],
-        vmath.vector3(x, y or 0, z), ENEMY_ROTATION, nil,
-        vmath.vector3(scale, scale, scale))
-    go.set(msg.url(nil, id, "model"), "tint", color)
-
+local function add_regular_visuals(state, car, slot, scale)
     local spec = cars.spec(state.enemy_models[slot])
     local factor = scale / CAR_SCALE
-    local shadow_id = factory.create(state.shadow_factory,
-        vmath.vector3(x, SHADOW_Y, z), SHADOW_ROTATION, nil,
+    car.id = factory.create(state.factories[slot],
+        vmath.vector3(car.x, car.y, car.z), ENEMY_ROTATION, nil,
+        vmath.vector3(scale, scale, scale))
+    car.shadow_id = factory.create(state.shadow_factory,
+        vmath.vector3(car.x, SHADOW_Y, car.z), SHADOW_ROTATION, nil,
         vmath.vector3(spec.w * SHADOW_W * factor, spec.l * SHADOW_L * factor, 1.0))
-    go.set(msg.url(nil, shadow_id, "model"), "tint", cars.STRONG_SHADOW)
-    return id, spec, shadow_id
+    create_label(state, car, spec.h * factor, scale)
+    return spec
 end
 
 ---@param state traffic.State
@@ -259,9 +295,6 @@ local function spawn_regular(state, player)
     end
 
     local slot = pick_slot(state)
-    local color = pick_color(state.rng, state.enemy_colors)
-    local id, spec, shadow_id = create_car(state, slot, lane, SPAWN_Z, CAR_SCALE, color)
-
     local power
     if rng.unit(state.rng) < 0.6 then
         power = math.max(1, math.floor(player.power * rng.range(state.rng, 0.55, 0.92)))
@@ -270,7 +303,6 @@ local function spawn_regular(state, player)
     end
 
     local car = {
-        id = id,
         kind = "car",
         x = lane,
         y = 0,
@@ -278,35 +310,32 @@ local function spawn_regular(state, player)
         speed = REGULAR_SPEED * rng.range(state.rng, 0.96, 1.04),
         power = power,
         super = false,
-        half_w = spec.w * 0.5,
-        half_l = spec.l * 0.5,
         x_limit = ZIGZAG_LIMIT,
         age = 0,
         resolved = false,
-        weak_shadow = false,
-        shadow_id = shadow_id,
     }
+    local spec = add_regular_visuals(state, car, slot, CAR_SCALE)
+    car.half_w = spec.w * 0.5
+    car.half_l = spec.l * 0.5
     if rng.unit(state.rng) < ZIGZAG_CHANCE then
         car.vx = ZIGZAG_SPEED * (rng.unit(state.rng) < 0.5 and -1 or 1)
     end
     state.cars[#state.cars + 1] = car
-    refresh_shadow(car, player)
+    refresh_markings(car, player)
 end
 
 ---@param state traffic.State
-local function spawn_train(state)
+---@param player table
+local function spawn_train(state, player)
     local lane = LANES[rng.int(state.rng, #LANES)]
     local length = TRAIN_CARS * TRAIN_GAP
     if not lane_clear(state, lane, SPAWN_Z, length) then
         return
     end
 
-    local color = pick_color(state.rng, state.enemy_colors)
     for i = 0, TRAIN_CARS - 1 do
         local z = SPAWN_Z - i * TRAIN_GAP
-        local id, spec, shadow_id = create_car(state, state.train_slot, lane, z, CAR_SCALE, color)
-        state.cars[#state.cars + 1] = {
-            id = id,
+        local car = {
             kind = "train",
             x = lane,
             y = 0,
@@ -314,14 +343,15 @@ local function spawn_train(state)
             speed = TRAIN_SPEED,
             power = math.huge,
             super = true,
-            half_w = spec.w * 0.5,
-            half_l = spec.l * 0.5,
             x_limit = 40,
             age = 0,
             resolved = false,
-            weak_shadow = false,
-            shadow_id = shadow_id,
         }
+        local spec = add_regular_visuals(state, car, state.train_slot, CAR_SCALE)
+        car.half_w = spec.w * 0.5
+        car.half_l = spec.l * 0.5
+        state.cars[#state.cars + 1] = car
+        refresh_markings(car, player)
     end
     print(("[traffic] train in lane %d"):format(lane))
 end
@@ -330,20 +360,11 @@ end
 ---@param player table
 local function spawn_ufo(state, player)
     local x = math.max(-40, math.min(40, player.x))
-    local id = factory.create(state.ufo_factory,
-        vmath.vector3(x, 0, -150), ENEMY_ROTATION, nil,
-        vmath.vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE))
-    go.set(msg.url(nil, id, "model"), "tint", UFO_TINT)
-    local shadow_id = factory.create(state.shadow_factory,
-        vmath.vector3(x, SHADOW_Y, -150), SHADOW_ROTATION, nil,
-        vmath.vector3(26.0, 26.0, 1.0))
-    go.set(msg.url(nil, shadow_id, "model"), "tint", cars.STRONG_SHADOW)
-    state.cars[#state.cars + 1] = {
-        id = id,
+    local car = {
         kind = "ufo",
         x = x,
         y = 0,
-        z = -150,
+        z = SPAWN_Z,
         speed = UFO_SPEED,
         power = math.huge,
         super = true,
@@ -352,9 +373,16 @@ local function spawn_ufo(state, player)
         x_limit = 40,
         age = 0,
         resolved = false,
-        weak_shadow = false,
-        shadow_id = shadow_id,
     }
+    car.id = factory.create(state.ufo_factory,
+        vmath.vector3(x, 0, SPAWN_Z), ENEMY_ROTATION, nil,
+        vmath.vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE))
+    car.shadow_id = factory.create(state.shadow_factory,
+        vmath.vector3(x, SHADOW_Y, SPAWN_Z), SHADOW_ROTATION, nil,
+        vmath.vector3(26.0, 26.0, 1.0))
+    create_label(state, car, UFO_MODEL_H, CAR_SCALE)
+    state.cars[#state.cars + 1] = car
+    refresh_markings(car, player)
     print(("[traffic] UFO in lane x %.0f"):format(x))
 end
 
@@ -362,19 +390,11 @@ end
 ---@param player table
 local function spawn_kamikaze(state, player)
     local x = math.max(-42, math.min(42, player.x))
-    local z = PLAYER_Z
-    local plane_id = factory.create(state.kamikaze_factory,
-        vmath.vector3(x, KAMIKAZE_START_Y, z), nil, nil,
-        vmath.vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE))
-    local target_id = factory.create(state.target_factory,
-        vmath.vector3(x, 0.1, z), nil, nil,
-        vmath.vector3(TARGET_SCALE, TARGET_SCALE, TARGET_SCALE))
-    go.set(msg.url(nil, target_id, "model"), "tint", cars.STRONG_SHADOW)
-    state.cars[#state.cars + 1] = {
+    local car = {
         kind = "kamikaze",
         x = x,
         y = KAMIKAZE_START_Y,
-        z = z,
+        z = PLAYER_Z,
         speed = 0,
         power = math.huge,
         super = true,
@@ -383,11 +403,19 @@ local function spawn_kamikaze(state, player)
         x_limit = 42,
         age = 0,
         resolved = false,
-        plane_id = plane_id,
-        target_id = target_id,
         fall = 0,
         landed = false,
     }
+    car.plane_id = factory.create(state.kamikaze_factory,
+        vmath.vector3(x, KAMIKAZE_START_Y, PLAYER_Z), nil, nil,
+        vmath.vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE))
+    car.target_id = factory.create(state.target_factory,
+        vmath.vector3(x, 0.1, PLAYER_Z), nil, nil,
+        vmath.vector3(TARGET_SCALE, TARGET_SCALE, TARGET_SCALE))
+    go.set(msg.url(nil, car.target_id, "model"), "tint", cars.STRONG_SHADOW)
+    create_label(state, car, KAMIKAZE_MODEL_H, CAR_SCALE)
+    state.cars[#state.cars + 1] = car
+    refresh_markings(car, player)
     print(("[traffic] kamikaze at x %.0f"):format(x))
 end
 
@@ -395,10 +423,7 @@ end
 ---@param player table
 local function spawn_boss(state, player)
     local slot = pick_slot(state)
-    local color = pick_color(state.rng, state.enemy_colors)
-    local id, spec, shadow_id = create_car(state, slot, 0, -260, CAR_SCALE * 2, color)
-    state.cars[#state.cars + 1] = {
-        id = id,
+    local car = {
         kind = "boss",
         x = 0,
         y = 0,
@@ -406,16 +431,17 @@ local function spawn_boss(state, player)
         speed = BOSS_SPEED,
         power = player.power * 1.4,
         super = true,
-        half_w = spec.w,
-        half_l = spec.l,
         vx = ZIGZAG_SPEED,
         x_limit = 30,
         age = 0,
         weak_after = BOSS_WEAK_AFTER,
         resolved = false,
-        weak_shadow = false,
-        shadow_id = shadow_id,
     }
+    local spec = add_regular_visuals(state, car, slot, CAR_SCALE * 2)
+    car.half_w = spec.w
+    car.half_l = spec.l
+    state.cars[#state.cars + 1] = car
+    refresh_markings(car, player)
     state.boss_spawned = true
     print("[traffic] boss spawned")
 end
@@ -435,6 +461,7 @@ end
 ---@param car traffic.Car
 local function shrink_and_delete(car)
     go.delete(car.shadow_id)
+    go.delete(car.label_id)
     go.animate(car.id, "scale", go.PLAYBACK_ONCE_FORWARD,
         vmath.vector3(0.01, 0.01, 0.01), go.EASING_INBACK, 0.22, 0,
         function()
@@ -445,6 +472,7 @@ end
 ---@param car traffic.Car
 local function flash_and_delete(car)
     go.delete(car.shadow_id)
+    go.delete(car.label_id)
     local model = msg.url(nil, car.id, "model")
     go.animate(model, "tint", go.PLAYBACK_ONCE_PINGPONG,
         vmath.vector4(2.0, 2.0, 2.0, 1.0), go.EASING_LINEAR, 0.24, 0,
@@ -464,6 +492,20 @@ local function delete_special(car)
     if car.id then
         go.delete(car.id)
     end
+    if car.label_id then
+        go.delete(car.label_id)
+    end
+end
+
+---@param car traffic.Car
+local function update_label(car)
+    if not car.label_id then
+        return
+    end
+    local position = vmath.vector3(car.x, car.y + car.label_height, car.z)
+    go.set_position(position, car.label_id)
+    go.set_rotation(camera_view.billboard_rotation(position, camera_state.x),
+        car.label_id)
 end
 
 ---@param car traffic.Car
@@ -476,11 +518,13 @@ local function update_car(car, dt, speed_mul, player)
     if car.kind == "kamikaze" then
         car.fall = math.min(1, car.fall + dt / KAMIKAZE_FALL)
         local remaining = 1 - car.fall
-        local y = KAMIKAZE_LAND_Y + (KAMIKAZE_START_Y - KAMIKAZE_LAND_Y) * remaining * remaining
-        go.set_position(vmath.vector3(car.x, y, car.z), car.plane_id)
+        car.y = KAMIKAZE_LAND_Y
+            + (KAMIKAZE_START_Y - KAMIKAZE_LAND_Y) * remaining * remaining
+        go.set_position(vmath.vector3(car.x, car.y, car.z), car.plane_id)
         if car.fall >= 1 then
             car.landed = true
         end
+        update_label(car)
         return
     end
 
@@ -504,7 +548,8 @@ local function update_car(car, dt, speed_mul, player)
         car.power = 1
         print("[traffic] boss is weak now")
     end
-    refresh_shadow(car, player)
+    refresh_markings(car, player)
+    update_label(car)
 end
 
 ---@param state traffic.State
@@ -528,7 +573,7 @@ function M.update(state, dt, player)
             state.special_timer = state.special_timer - dt
             if state.special_timer <= 0 then
                 if state.level == "trains" then
-                    spawn_train(state)
+                    spawn_train(state, player)
                     state.special_timer = 9.0
                 elseif state.level == "kamikaze" then
                     spawn_kamikaze(state, player)
@@ -558,6 +603,9 @@ function M.update(state, dt, player)
             go.delete(car.id)
             if car.shadow_id then
                 go.delete(car.shadow_id)
+            end
+            if car.label_id then
+                go.delete(car.label_id)
             end
             remove = true
         end

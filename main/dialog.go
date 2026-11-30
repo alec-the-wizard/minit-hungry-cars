@@ -84,6 +84,27 @@ embedded_components {
   }
 }
 embedded_components {
+  id: "line_follow"
+  type: "label"
+  data: "size {\n"
+  "  x: 900.0\n"
+  "  y: 96.0\n"
+  "}\n"
+  "text: \"Your car follows your finger.\"\n"
+  "font: \"/assets/fonts/game.font\"\n"
+  "material: \"/builtins/fonts/label-df.material\"\n"
+  ""
+  position {
+    y: -0.55
+    z: 0.02
+  }
+  scale {
+    x: 0.0085
+    y: 0.0085
+    z: 0.0085
+  }
+}
+embedded_components {
   id: "ok_bar"
   type: "sprite"
   data: "default_animation: \"pixel\"\n"
@@ -99,7 +120,7 @@ embedded_components {
   "}\n"
   ""
   position {
-    y: -1.2
+    y: -1.35
     z: 0.02
   }
 }
@@ -115,7 +136,7 @@ embedded_components {
   "material: \"/builtins/fonts/label-df.material\"\n"
   ""
   position {
-    y: -1.2
+    y: -1.35
     z: 0.03
   }
   scale {

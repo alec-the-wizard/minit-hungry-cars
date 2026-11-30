@@ -9,6 +9,12 @@ embedded_components {
   ""
 }
 embedded_components {
+  id: "label_factory"
+  type: "factory"
+  data: "prototype: \"/main/power_label.go\"\n"
+  ""
+}
+embedded_components {
   id: "car_factory_1"
   type: "factory"
   data: "prototype: \"/main/cars/1.go\"\n"
