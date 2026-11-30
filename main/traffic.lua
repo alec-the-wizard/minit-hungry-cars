@@ -19,7 +19,6 @@ local CAR_SCALE = 10
 local REGULAR_SPEED = 82
 local TRAIN_SPEED = 68
 local UFO_SPEED = 125
-local BOSS_SPEED = 26
 
 local MAX_CARS = 12
 local TRAIN_CARS = 5
@@ -29,7 +28,12 @@ local ZIGZAG_SPEED = 16
 local ZIGZAG_LIMIT = 40
 
 local PLAYER_INVULNERABLE = 0.9
-local BOSS_WEAK_AFTER = 8.0
+local BOSS_BACK_Z = -90
+local BOSS_HOLD_TIME = 5.0
+local BOSS_ENTER_TIME = 2.0
+local BOSS_LUNGE_TIME = 5.0
+local BOSS_VULNERABLE_SHARE = 0.3
+local BOSS_ENTER_SPEED = (BOSS_BACK_Z - SPAWN_Z) / BOSS_ENTER_TIME
 local KAMIKAZE_FALL = 2.7
 local KAMIKAZE_START_Y = 80
 local KAMIKAZE_LAND_Y = 0.6
@@ -55,7 +59,9 @@ local TARGET_SCALE = 10
 ---@field vx number|nil lateral speed for zigzagging cars
 ---@field x_limit number
 ---@field age number
----@field weak_after number|nil boss only
+---@field phase "hold"|"lunge"|nil boss only
+---@field phase_time number|nil boss only
+---@field back_z number|nil boss only
 ---@field weak boolean|nil true while the car is weaker than the player
 ---@field label_id hash|nil
 ---@field label_height number
@@ -74,7 +80,9 @@ local TARGET_SCALE = 10
 ---@field kamikaze_factory url
 ---@field target_factory url
 ---@field label_factory url
----@field train_slot integer
+---@field train_front_factory url
+---@field train_factory url
+---@field round_seconds number
 ---@field cars traffic.Car[]
 ---@field spawning boolean
 ---@field collisions boolean
@@ -95,6 +103,9 @@ function M.new(options)
         kamikaze_factory = options.kamikaze_factory,
         target_factory = options.target_factory,
         label_factory = options.label_factory,
+        train_front_factory = options.train_front_factory,
+        train_factory = options.train_factory,
+        round_seconds = options.round_seconds,
         cars = {},
         spawning = false,
         collisions = false,
@@ -103,15 +114,6 @@ function M.new(options)
         special_timer = 4.0,
         boss_spawned = false,
     }
-
-    local best_slot, best_length = 1, -1
-    for slot, model in ipairs(state.enemy_models) do
-        local spec = cars.spec(model)
-        if spec.l > best_length then
-            best_slot, best_length = slot, spec.l
-        end
-    end
-    state.train_slot = best_slot
     return state
 end
 
@@ -232,13 +234,12 @@ end
 
 ---@param state traffic.State
 ---@param car traffic.Car
----@param slot integer
+---@param factory_url url
+---@param spec car_specs.Spec
 ---@param scale number
----@return car_specs.Spec
-local function add_regular_visuals(state, car, slot, scale)
-    local spec = cars.spec(state.enemy_models[slot])
+local function add_visuals(state, car, factory_url, spec, scale)
     local factor = scale / CAR_SCALE
-    car.id = factory.create(state.factories[slot],
+    car.id = factory.create(factory_url,
         vmath.vector3(car.x, car.y, car.z), ENEMY_ROTATION, nil,
         vmath.vector3(scale, scale, scale))
     create_label(state, car, spec.h * factor, scale)
@@ -296,7 +297,8 @@ local function spawn_regular(state, player)
         age = 0,
         resolved = false,
     }
-    local spec = add_regular_visuals(state, car, slot, CAR_SCALE)
+    local spec = cars.spec(state.enemy_models[slot])
+    add_visuals(state, car, state.factories[slot], spec, CAR_SCALE)
     car.half_w = spec.w * 0.5
     car.half_l = spec.l * 0.5
     if rng.unit(state.rng) < ZIGZAG_CHANCE then
@@ -329,7 +331,11 @@ local function spawn_train(state, player)
             age = 0,
             resolved = false,
         }
-        local spec = add_regular_visuals(state, car, state.train_slot, CAR_SCALE)
+        local is_front = i == 0
+        local model = is_front and 6 or 7
+        local spec = cars.spec(model)
+        local factory_url = is_front and state.train_front_factory or state.train_factory
+        add_visuals(state, car, factory_url, spec, CAR_SCALE)
         car.half_w = spec.w * 0.5
         car.half_l = spec.l * 0.5
         state.cars[#state.cars + 1] = car
@@ -406,17 +412,20 @@ local function spawn_boss(state, player)
         kind = "boss",
         x = 0,
         y = 0,
-        z = -260,
-        speed = BOSS_SPEED,
+        z = SPAWN_Z,
+        speed = 0,
         power = player.power * 1.4,
         super = true,
         vx = ZIGZAG_SPEED,
         x_limit = 30,
         age = 0,
-        weak_after = BOSS_WEAK_AFTER,
+        phase = "hold",
+        phase_time = 0,
+        back_z = BOSS_BACK_Z,
         resolved = false,
     }
-    local spec = add_regular_visuals(state, car, slot, CAR_SCALE * 2)
+    local spec = cars.spec(state.enemy_models[slot])
+    add_visuals(state, car, state.factories[slot], spec, CAR_SCALE * 2)
     car.half_w = spec.w
     car.half_l = spec.l
     state.cars[#state.cars + 1] = car
@@ -485,6 +494,46 @@ local function update_label(car)
         car.label_id)
 end
 
+--- The boss weaves in the back, then freezes its lane and lunges all the way
+--- to the player and back. The lunge is one out-and-back pass that takes
+--- BOSS_LUNGE_TIME in total, so the player gets time to see it launch and step
+--- out of the lane. The first hold also carries the boss in from its off-screen
+--- spawn point to the back position, so it never pops into view.
+---@param car traffic.Car
+---@param dt number
+---@param player table
+local function update_boss(car, dt, player)
+    car.phase_time = car.phase_time + dt
+
+    if car.phase == "hold" then
+        car.x = car.x + car.vx * dt
+        if car.x > car.x_limit then
+            car.x = car.x_limit
+            car.vx = -car.vx
+        elseif car.x < -car.x_limit then
+            car.x = -car.x_limit
+            car.vx = -car.vx
+        end
+        car.z = math.min(car.back_z, car.z + BOSS_ENTER_SPEED * dt)
+        if car.phase_time >= BOSS_HOLD_TIME then
+            car.phase = "lunge"
+            car.phase_time = car.phase_time - BOSS_HOLD_TIME
+        end
+        return
+    end
+
+    if car.phase_time >= BOSS_LUNGE_TIME then
+        car.phase = "hold"
+        car.phase_time = car.phase_time - BOSS_LUNGE_TIME
+        car.z = car.back_z
+        return
+    end
+
+    local t = car.phase_time / BOSS_LUNGE_TIME
+    local progress = 0.5 - 0.5 * math.cos(2 * math.pi * t)
+    car.z = car.back_z + (PLAYER_Z - car.back_z) * progress
+end
+
 ---@param car traffic.Car
 ---@param dt number
 ---@param speed_mul number
@@ -505,6 +554,14 @@ local function update_car(car, dt, speed_mul, player)
         return
     end
 
+    if car.kind == "boss" then
+        update_boss(car, dt, player)
+        go.set_position(vmath.vector3(car.x, car.y, car.z), car.id)
+        refresh_markings(car, player)
+        update_label(car)
+        return
+    end
+
     car.z = car.z + car.speed * speed_mul * dt
     if car.vx then
         car.x = car.x + car.vx * dt
@@ -518,12 +575,6 @@ local function update_car(car, dt, speed_mul, player)
     end
     go.set_position(vmath.vector3(car.x, car.y, car.z), car.id)
 
-    if car.weak_after and car.age >= car.weak_after then
-        car.weak_after = nil
-        car.super = false
-        car.power = 1
-        print("[traffic] boss is weak now")
-    end
     refresh_markings(car, player)
     update_label(car)
 end
@@ -531,9 +582,11 @@ end
 ---@param state traffic.State
 ---@param dt number
 ---@param player table
+---@param time_left number
 ---@return table[] events
-function M.update(state, dt, player)
+function M.update(state, dt, player, time_left)
     local events = {}
+    local boss_vulnerable = time_left <= state.round_seconds * BOSS_VULNERABLE_SHARE
 
     if state.spawning then
         state.spawn_timer = state.spawn_timer - dt
@@ -567,6 +620,11 @@ function M.update(state, dt, player)
 
     for i = #state.cars, 1, -1 do
         local car = state.cars[i]
+        if boss_vulnerable and car.kind == "boss" and car.super then
+            car.super = false
+            car.power = 1
+            print("[traffic] boss is vulnerable now")
+        end
         update_car(car, dt, state.speed_mul, player)
 
         local remove = false
@@ -604,8 +662,8 @@ function M.update(state, dt, player)
                 }
                 car.resolved = true
                 if car.kind == "boss" then
-                    -- The boss shrugs it off and comes back for another pass.
-                    car.z = car.z - 80
+                    -- The boss keeps its own weave/lunge cycle; the player's
+                    -- invulnerability window prevents chain hits.
                     car.resolved = false
                 elseif car.kind == "kamikaze" then
                     delete_special(car)

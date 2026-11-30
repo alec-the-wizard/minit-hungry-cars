@@ -332,6 +332,12 @@ local function setup_factories(self)
     end
     self.player_factory = msg.url("#car_factory_" .. self.loadout.player_model)
     preload_factory(self.player_factory)
+    self.train_front_factory = msg.url("#car_factory_6")
+    self.train_factory = msg.url("#car_factory_7")
+    if self.loadout.level == "trains" then
+        preload_factory(self.train_front_factory)
+        preload_factory(self.train_factory)
+    end
     return urls
 end
 
@@ -455,6 +461,9 @@ function init(self)
         kamikaze_factory = msg.url("#kamikaze_factory"),
         target_factory = msg.url("#target_factory"),
         label_factory = self.label_factory,
+        train_front_factory = self.train_front_factory,
+        train_factory = self.train_factory,
+        round_seconds = self.config.round_seconds,
     })
 
     place_ui(self)
@@ -487,7 +496,7 @@ function update(self, dt)
     if self.finished then
         scroll_road(self, 1.0, dt)
         update_player(self, dt)
-        traffic.update(self.traffic, dt, self.player)
+        traffic.update(self.traffic, dt, self.player, self.time_left)
         return
     end
 
@@ -498,7 +507,7 @@ function update(self, dt)
     scroll_road(self, speed_mul, dt)
     update_player(self, dt)
 
-    local events = traffic.update(self.traffic, dt, self.player)
+    local events = traffic.update(self.traffic, dt, self.player, self.time_left)
     handle_events(self, events)
     refresh_hud(self)
 
