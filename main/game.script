@@ -25,10 +25,6 @@ local MAX_TILT = math.rad(12)
 local TILT_RESPONSE = 10
 local TILT_FULL_DISTANCE = 8      -- world units of travel for full tilt
 local CAMERA_FOLLOW = 0.5
-local SHADOW_Y = 0.85
-local SHADOW_W = 1.3
-local SHADOW_L = 1.15
-local SHADOW_ROTATION = vmath.quat_rotation_x(-math.pi / 2)
 
 local START_SPEED = 0.8           -- 80% at the first second, 100% at the last
 local ROAD_SPEED = 155
@@ -181,7 +177,6 @@ local function update_player(self, dt)
     end
     self.player.x = math.max(-self.player.x_limit, math.min(self.player.x_limit, self.player.x))
     go.set_position(vmath.vector3(self.player.x, 0, PLAYER_Z), self.player_id)
-    go.set_position(vmath.vector3(self.player.x, SHADOW_Y, PLAYER_Z), self.player_shadow_id)
 
     local push = math.max(-1, math.min(1, delta / TILT_FULL_DISTANCE))
     local target = -push * MAX_TILT
@@ -304,7 +299,6 @@ local function start_round(self)
     refresh_player_label(self)
 
     go.set_position(vmath.vector3(0, 0, PLAYER_Z), self.player_id)
-    go.set_position(vmath.vector3(0, SHADOW_Y, PLAYER_Z), self.player_shadow_id)
     go.set_rotation(vmath.quat_rotation_y(0), self.player_id)
     camera_state.x = 0
 
@@ -356,11 +350,6 @@ local function create_player(self)
         vmath.vector3(0, 0, PLAYER_Z), nil, nil,
         vmath.vector3(PLAYER_SCALE, PLAYER_SCALE, PLAYER_SCALE))
     go.set(msg.url(nil, self.player_id, "model"), "tint", cars.PLAYER_CAR_TINT)
-
-    self.player_shadow_id = factory.create(msg.url("#shadow_factory"),
-        vmath.vector3(0, SHADOW_Y, PLAYER_Z), SHADOW_ROTATION, nil,
-        vmath.vector3(spec.w * SHADOW_W, spec.l * SHADOW_L, 1.0))
-    go.set(msg.url(nil, self.player_shadow_id, "model"), "tint", cars.PLAYER_SHADOW)
 
     local label_scale = power_labels.SCALE
     self.player.label_height = power_labels.offset(spec.h, label_scale)
@@ -465,7 +454,6 @@ function init(self)
         ufo_factory = msg.url("#ufo_factory"),
         kamikaze_factory = msg.url("#kamikaze_factory"),
         target_factory = msg.url("#target_factory"),
-        shadow_factory = msg.url("#shadow_factory"),
         label_factory = self.label_factory,
     })
 

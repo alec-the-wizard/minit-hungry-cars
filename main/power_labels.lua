@@ -4,7 +4,7 @@
 --
 -- main/materials/label3d.material is tagged "shadow" on purpose: that is the
 -- render script's 3D transparent pass, which is where a billboarded label
--- belongs alongside the ground shadows.
+-- belongs.
 local M = {}
 
 M.SCALE = 0.12

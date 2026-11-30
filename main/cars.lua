@@ -4,7 +4,7 @@
 -- forklift and a joke car whose proportions do not fit a five-lane road. Each
 -- run uses one player car and four enemy models, all chosen by the seeded
 -- stream. Paints are not picked: every car is tinted by the power comparison
--- instead, so the body, the shadow and the floating label always agree.
+-- instead, so the body and the floating label always agree.
 local M = {}
 
 local rng = require("main.rng")
@@ -26,22 +26,21 @@ M.LEVEL_LABEL = {
     boss = "boss level",
 }
 
---- The player is always cyan, so the body never argues with the red/green
+--- The player is always sky blue, so the body never argues with the red/green
 --- enemy markings.
-M.PLAYER_CAR_TINT = vmath.vector4(0.0, 1.0, 1.0, 1.0)
+M.PLAYER_CAR_TINT = vmath.vector4(0.5, 0.9, 1.6, 1.0)
 
---- Enemy bodies, labels and ground shadows share the same red/green so one
---- glance is enough to know whether a car can be eaten. Shadows are 30%
---- transparent; text and paint stay fully opaque.
+--- Enemy bodies and labels share the same red/green so one glance is enough to
+--- know whether a car can be eaten.
 M.WEAK_CAR_TINT = vmath.vector4(0.15, 1.0, 0.3, 1.0)
 M.STRONG_CAR_TINT = vmath.vector4(1.0, 0.15, 0.15, 1.0)
 M.WEAK_LABEL = vmath.vector4(0.15, 1.0, 0.3, 1.0)
 M.STRONG_LABEL = vmath.vector4(1.0, 0.15, 0.15, 1.0)
 M.PLAYER_LABEL = vmath.vector4(1.0, 1.0, 1.0, 1.0)
 
-M.PLAYER_SHADOW = vmath.vector4(1.0, 1.0, 1.0, 0.3)
-M.WEAK_SHADOW = vmath.vector4(0.15, 1.0, 0.3, 0.3)
-M.STRONG_SHADOW = vmath.vector4(1.0, 0.15, 0.15, 0.3)
+--- Landing target for a kamikaze. It is not a shadow, but it uses the same
+--- hazard red as the plane's label.
+M.KAMIKAZE_TARGET = vmath.vector4(1.0, 0.15, 0.15, 1.0)
 
 ---@class cars.Loadout
 ---@field level string one of M.LEVELS

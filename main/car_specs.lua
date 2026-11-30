@@ -1,7 +1,6 @@
 --- Generated car dimensions, in world units (model units x 10).
 -- The width is across the car, the length is nose to tail and the height is
--- used to float a power label above the roof. The road shadows in
--- main/traffic.lua and main/game.script are sized from the same numbers.
+-- used to float a power label above the roof.
 local M = {}
 
 ---@class car_specs.Spec

@@ -3,12 +3,6 @@ components {
   component: "/main/game.script"
 }
 embedded_components {
-  id: "shadow_factory"
-  type: "factory"
-  data: "prototype: \"/main/shadow.go\"\n"
-  ""
-}
-embedded_components {
   id: "label_factory"
   type: "factory"
   data: "prototype: \"/main/power_label.go\"\n"

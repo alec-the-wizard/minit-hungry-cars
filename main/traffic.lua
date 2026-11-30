@@ -28,11 +28,6 @@ local ZIGZAG_CHANCE = 0.1
 local ZIGZAG_SPEED = 16
 local ZIGZAG_LIMIT = 40
 
-local SHADOW_Y = 0.85
-local SHADOW_W = 1.3
-local SHADOW_L = 1.15
-local SHADOW_ROTATION = vmath.quat_rotation_x(-math.pi / 2)
-
 local PLAYER_INVULNERABLE = 0.9
 local BOSS_WEAK_AFTER = 8.0
 local KAMIKAZE_FALL = 2.7
@@ -62,7 +57,6 @@ local TARGET_SCALE = 10
 ---@field age number
 ---@field weak_after number|nil boss only
 ---@field weak boolean|nil true while the car is weaker than the player
----@field shadow_id hash|nil
 ---@field label_id hash|nil
 ---@field label_height number
 ---@field resolved boolean
@@ -79,7 +73,6 @@ local TARGET_SCALE = 10
 ---@field ufo_factory url
 ---@field kamikaze_factory url
 ---@field target_factory url
----@field shadow_factory url
 ---@field label_factory url
 ---@field train_slot integer
 ---@field cars traffic.Car[]
@@ -101,7 +94,6 @@ function M.new(options)
         ufo_factory = options.ufo_factory,
         kamikaze_factory = options.kamikaze_factory,
         target_factory = options.target_factory,
-        shadow_factory = options.shadow_factory,
         label_factory = options.label_factory,
         cars = {},
         spawning = false,
@@ -170,9 +162,6 @@ function M.clear(state)
         if car.id then
             go.delete(car.id)
         end
-        if car.shadow_id then
-            go.delete(car.shadow_id)
-        end
         if car.label_id then
             go.delete(car.label_id)
         end
@@ -217,8 +206,8 @@ local function create_label(state, car, car_height, scale)
 end
 
 --- The comparison is live: eating one green car can turn a red car on the
---- screen green while it is still approaching. Body paint, shadow and label
---- always change together.
+--- screen green while it is still approaching. Body paint and label always
+--- change together.
 ---@param car traffic.Car
 ---@param player table
 local function refresh_markings(car, player)
@@ -227,10 +216,6 @@ local function refresh_markings(car, player)
         return
     end
     car.weak = weak
-    if car.shadow_id then
-        go.set(msg.url(nil, car.shadow_id, "model"), "tint",
-            weak and cars.WEAK_SHADOW or cars.STRONG_SHADOW)
-    end
     if car.id then
         go.set(msg.url(nil, car.id, "model"), "tint",
             weak and cars.WEAK_CAR_TINT or cars.STRONG_CAR_TINT)
@@ -256,9 +241,6 @@ local function add_regular_visuals(state, car, slot, scale)
     car.id = factory.create(state.factories[slot],
         vmath.vector3(car.x, car.y, car.z), ENEMY_ROTATION, nil,
         vmath.vector3(scale, scale, scale))
-    car.shadow_id = factory.create(state.shadow_factory,
-        vmath.vector3(car.x, SHADOW_Y, car.z), SHADOW_ROTATION, nil,
-        vmath.vector3(spec.w * SHADOW_W * factor, spec.l * SHADOW_L * factor, 1.0))
     create_label(state, car, spec.h * factor, scale)
     return spec
 end
@@ -377,9 +359,6 @@ local function spawn_ufo(state, player)
     car.id = factory.create(state.ufo_factory,
         vmath.vector3(x, 0, SPAWN_Z), ENEMY_ROTATION, nil,
         vmath.vector3(CAR_SCALE, CAR_SCALE, CAR_SCALE))
-    car.shadow_id = factory.create(state.shadow_factory,
-        vmath.vector3(x, SHADOW_Y, SPAWN_Z), SHADOW_ROTATION, nil,
-        vmath.vector3(26.0, 26.0, 1.0))
     create_label(state, car, UFO_MODEL_H, CAR_SCALE)
     state.cars[#state.cars + 1] = car
     refresh_markings(car, player)
@@ -412,7 +391,7 @@ local function spawn_kamikaze(state, player)
     car.target_id = factory.create(state.target_factory,
         vmath.vector3(x, 0.1, PLAYER_Z), nil, nil,
         vmath.vector3(TARGET_SCALE, TARGET_SCALE, TARGET_SCALE))
-    go.set(msg.url(nil, car.target_id, "model"), "tint", cars.STRONG_SHADOW)
+    go.set(msg.url(nil, car.target_id, "model"), "tint", cars.KAMIKAZE_TARGET)
     create_label(state, car, KAMIKAZE_MODEL_H, CAR_SCALE)
     state.cars[#state.cars + 1] = car
     refresh_markings(car, player)
@@ -460,7 +439,6 @@ end
 
 ---@param car traffic.Car
 local function shrink_and_delete(car)
-    go.delete(car.shadow_id)
     go.delete(car.label_id)
     go.animate(car.id, "scale", go.PLAYBACK_ONCE_FORWARD,
         vmath.vector3(0.01, 0.01, 0.01), go.EASING_INBACK, 0.22, 0,
@@ -471,7 +449,6 @@ end
 
 ---@param car traffic.Car
 local function flash_and_delete(car)
-    go.delete(car.shadow_id)
     go.delete(car.label_id)
     local model = msg.url(nil, car.id, "model")
     go.animate(model, "tint", go.PLAYBACK_ONCE_PINGPONG,
@@ -540,7 +517,6 @@ local function update_car(car, dt, speed_mul, player)
         end
     end
     go.set_position(vmath.vector3(car.x, car.y, car.z), car.id)
-    go.set_position(vmath.vector3(car.x, SHADOW_Y, car.z), car.shadow_id)
 
     if car.weak_after and car.age >= car.weak_after then
         car.weak_after = nil
@@ -601,9 +577,6 @@ function M.update(state, dt, player)
             end
         elseif car.z > DESPAWN_Z then
             go.delete(car.id)
-            if car.shadow_id then
-                go.delete(car.shadow_id)
-            end
             if car.label_id then
                 go.delete(car.label_id)
             end
