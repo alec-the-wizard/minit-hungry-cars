@@ -37,6 +37,12 @@ seconds.
 4. In Defold choose **Project > Minit: Package for Upload**, then upload the ZIP
    from `dist/` at [minit.studio](https://minit.studio).
 
+Note: Defold 1.14.1 names the HTML5 bundle folder after the sanitized project
+title, while the Minit packager looks for the raw title. Keep `title` in
+`game.project` free of spaces and punctuation (here it is `HungryCars`), or
+packaging fails with `index.html does not load the engine`. The player-facing
+name can be changed on minit.studio after the first upload.
+
 See the [meta.json reference](https://minit.studio/docs/meta-json-reference),
 [writing your description](https://minit.studio/docs/writing-your-description)
 and [limits & constraints](https://minit.studio/docs/limits-and-constraints).
